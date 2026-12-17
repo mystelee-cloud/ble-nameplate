@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BLE 명패</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Nanum+Myeongjo:wght@800&family=Noto+Sans+KR:wght@900&family=Noto+Serif+KR:wght@900&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#f4f4f2; --card:#fff; --ink:#1d1d1b; --muted:#6b6b66; --line:#ddddd8; --accent:#1d1d1b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Noto Sans KR", sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 560px; margin: 0 auto; padding: 16px 14px 40px; }
+  h1 { font-size: 20px; margin: 4px 0 14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  label.small { font-size:13px; color:var(--muted); }
+  select, input[type=text] { font-size:16px; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--ink); }
+  input[type=text] { width:100%; }
+  button { font-size:16px; padding:10px 14px; border-radius:8px; border:1px solid var(--accent); background:#fff; color:var(--accent); cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; }
+  button:disabled { opacity:.4; cursor:default; }
+  #status { font-size:14px; color:var(--muted); }
+  #preview { width:100%; image-rendering: pixelated; border:6px solid #222; border-radius:6px; background:#fff; display:block; }
+  .line { border-top:1px solid var(--line); padding-top:12px; margin-top:12px; }
+  .line:first-of-type { border-top:none; padding-top:0; margin-top:0; }
+  .slider { display:grid; grid-template-columns: 64px 1fr 44px; gap:8px; align-items:center; font-size:13px; color:var(--muted); margin-top:8px; }
+  .slider output { text-align:right; color:var(--ink); }
+  input[type=range] { width:100%; }
+  .swatches { display:flex; gap:6px; margin-top:8px; align-items:center; font-size:13px; color:var(--muted); }
+  .sw { width:34px; height:34px; border-radius:8px; border:2px solid var(--line); padding:0; }
+  .sw.on { border-color:#0a66ff; box-shadow:0 0 0 2px #0a66ff55; }
+  .del { margin-left:auto; font-size:13px; padding:6px 10px; border-color:var(--line); color:var(--muted); }
+  progress { width:100%; height:10px; }
+  #log { font: 12px/1.5 ui-monospace, monospace; color:var(--muted); white-space:pre-wrap; max-height:140px; overflow:auto; margin:0; }
+  .warn { background:#fff4e0; border-color:#f0c070; font-size:14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>BLE 명패</h1>
+
+  <div id="unsupported" class="card warn" hidden>
+    이 브라우저에서는 블루투스를 쓸 수 없습니다. 안드로이드 <b>크롬</b>에서 <b>https://</b> 주소로 열어 주세요. (PC 크롬·엣지에서도 됩니다.)
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <select id="model"></select>
+      <button id="connect" class="primary">연결</button>
+      <button id="disconnect" hidden>끊기</button>
+    </div>
+    <div id="status" style="margin-top:8px">연결 안 됨</div>
+  </div>
+
+  <div class="card">
+    <canvas id="preview"></canvas>
+    <div class="row" style="margin-top:10px">
+      <label class="small">글꼴</label>
+      <select id="font">
+        <option value="'Nanum Myeongjo'|800">나눔명조 굵게</option>
+        <option value="'Noto Serif KR'|900">본명조 굵게</option>
+        <option value="'Noto Sans KR'|900">본고딕 굵게</option>
+      </select>
+      <label class="small"><input type="checkbox" id="rotate"> 180° 뒤집어 보내기</label>
+    </div>
+    <div class="swatches" id="bgSw"><span style="width:64px">배경색</span></div>
+  </div>
+
+  <div class="card" id="lines"></div>
+  <div class="row" style="margin-bottom:12px">
+    <button id="addLine">줄 추가</button>
+    <button id="reset">기본 양식으로</button>
+  </div>
+
+  <div class="card">
+    <button id="send" class="primary" style="width:100%" disabled>라벨로 보내기</button>
+    <progress id="prog" value="0" max="1" hidden style="margin-top:10px"></progress>
+    <pre id="log"></pre>
+  </div>
+</main>
+
+<script id="wolink">
+// WOLINK BLE ESL protocol (Zhsunyco 350-4-BLE / 750-4M-BLE)
+// Ported from the GPL-3.0 zhsunyco_esl library (shorti1996/zhsunyco-eink).
+// Works in the browser (Web Bluetooth) and in Node (for the encoder tests).
+(function (root) {
+  'use strict';
+
+  const SERVICE = '30323032-4c53-4545-4c42-4b4e494c4f57';
+  const CHAR = {
+    data:    '31323032-4c53-4545-4c42-4b4e494c4f57', // image chunks + refresh
+    info:    '32323032-4c53-4545-4c42-4b4e494c4f57', // version info
+    auth:    '33323032-4c53-4545-4c42-4b4e494c4f57', // nonce read / AES answer write
+    status:  '34323032-4c53-4545-4c42-4b4e494c4f57', // notify: FF.. = done, [1] = error
+    battery: '35323032-4c53-4545-4c42-4b4e494c4f57', // 2 bytes, mV
+  };
+  const AES_KEY = new Uint8Array([
+    0x9B, 0x60, 0x9F, 0x28, 0xBC, 0x49, 0xE2, 0x57,
+    0x29, 0xBD, 0x7B, 0x8D, 0xF2, 0x2B, 0x44, 0x20,
+  ]);
+
+  const MODELS = {
+    '350': { name: '3.5인치 (350-4-BLE)', width: 384, height: 184, mirror: false, rotateCw: false, rowMajor: false },
+    '750': { name: '7.5인치 (750-4M-BLE)', width: 800, height: 480, mirror: false, rotateCw: false, rowMajor: true },
+  };
+
+  // Colour indices used everywhere: 0 black, 1 white, 2 yellow, 3 red (= the 2-bit wire values)
+  const PALETTE = [
+    { key: 'black',  label: '검정', rgb: [0, 0, 0] },
+    { key: 'white',  label: '흰색', rgb: [255, 255, 255] },
+    { key: 'yellow', label: '노랑', rgb: [255, 200, 0] },
+    { key: 'red',    label: '빨강', rgb: [200, 0, 0] },
+  ];
+
+  // Map an RGBA pixel buffer (width*height*4) to palette indices (nearest colour).
+  function quantize(rgba, width, height, allowed) {
+    const cands = allowed && allowed.length ? allowed : [0, 1, 2, 3];
+    const out = new Uint8Array(width * height);
+    for (let i = 0; i < width * height; i++) {
+      const r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2];
+      let best = cands[0], bestD = Infinity;
+      for (const c of cands) {
+        const p = PALETTE[c].rgb;
+        const d = (r - p[0]) ** 2 + (g - p[1]) ** 2 + (b - p[2]) ** 2;
+        if (d < bestD) { bestD = d; best = c; }
+      }
+      out[i] = best;
+    }
+    return out;
+  }
+
+  // Pack palette indices (row-major, width*height, as seen on the display) into the
+  // 2bpp buffer the label expects. Mirrors _wolink_send_image in the Python library.
+  function pack(indices, model) {
+    const { width, height } = model;
+    let px = indices;
+    if (model.mirror) {
+      px = new Uint8Array(indices.length);
+      for (let y = 0; y < height; y++)
+        for (let x = 0; x < width; x++)
+          px[y * width + x] = indices[y * width + (width - 1 - x)];
+    }
+    const bufH = model.rowMajor ? height : width;
+    const bufW = model.rowMajor ? width : height;
+    const raw = new Uint8Array(bufH * (bufW >> 2));
+    let k = 0;
+    for (let row = 0; row < bufH; row++) {
+      for (let cg = 0; cg < (bufW >> 2); cg++) {
+        let byte = 0;
+        for (let p = 0; p < 4; p++) {
+          const col = cg * 4 + p;
+          let ox, oy;
+          if (model.rowMajor) { ox = col; oy = row; }
+          else if (model.rotateCw) { ox = width - 1 - row; oy = col; }
+          else { ox = row; oy = height - 1 - col; }
+          byte |= (px[oy * width + ox] & 3) << (6 - p * 2);
+        }
+        raw[k++] = byte;
+      }
+    }
+    return raw;
+  }
+
+  async function deflateRaw(bytes) {
+    if (typeof CompressionStream !== 'undefined') {
+      const cs = new CompressionStream('deflate-raw');
+      const stream = new Blob([bytes]).stream().pipeThrough(cs);
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    const zlib = require('zlib'); // Node fallback
+    return new Uint8Array(zlib.deflateRawSync(bytes, { level: 9 }));
+  }
+
+  // A5 A6 <N> 02 [<idx> <size u16le> <raw deflate>] x N, 8192-byte blocks
+  async function compressBlocks(raw) {
+    const parts = [];
+    const n = Math.ceil(raw.length / 8192);
+    parts.push(new Uint8Array([0xA5, 0xA6, n, 0x02]));
+    for (let i = 0; i < n; i++) {
+      const c = await deflateRaw(raw.subarray(i * 8192, (i + 1) * 8192));
+      parts.push(new Uint8Array([i + 1, c.length & 0xFF, c.length >> 8]), c);
+    }
+    const total = parts.reduce((s, p) => s + p.length, 0);
+    const out = new Uint8Array(total);
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+
+  function u32le(v) { return [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >>> 24) & 0xFF]; }
+
+  // AES-128-ECB of one 16-byte block via WebCrypto (CBC with zero IV == ECB for block 1).
+  async function aesEcbBlock(block) {
+    const subtle = (root.crypto || require('crypto').webcrypto).subtle;
+    const key = await subtle.importKey('raw', AES_KEY, { name: 'AES-CBC' }, false, ['encrypt']);
+    const out = new Uint8Array(await subtle.encrypt({ name: 'AES-CBC', iv: new Uint8Array(16) }, key, block));
+    return out.slice(0, 16);
+  }
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  class Label {
+    constructor(log) { this.log = log || (() => {}); this.device = null; this.chars = {}; }
+
+    async connect() {
+      this.device = await navigator.bluetooth.requestDevice({
+        filters: [{ namePrefix: 'WL' }, { services: [SERVICE] }],
+        optionalServices: [SERVICE],
+      });
+      this.log(`선택: ${this.device.name || this.device.id}`);
+      const server = await this.device.gatt.connect();
+      this.log('연결됨');
+      const svc = await server.getPrimaryService(SERVICE);
+      for (const [k, uuid] of Object.entries(CHAR)) {
+        try { this.chars[k] = await svc.getCharacteristic(uuid); } catch (e) { /* optional */ }
+      }
+      await this.authenticate();
+      return this.device.name || this.device.id;
+    }
+
+    get connected() { return !!(this.device && this.device.gatt.connected); }
+
+    async authenticate() {
+      const nonce = new Uint8Array((await this.chars.auth.readValue()).buffer);
+      if (nonce.length !== 16) throw new Error(`인증 nonce 길이가 16이 아님: ${nonce.length}`);
+      const answer = await aesEcbBlock(nonce);
+      await this.chars.auth.writeValueWithResponse(answer);
+      this.log('인증 완료');
+      await sleep(500);
+    }
+
+    async battery() {
+      if (!this.chars.battery) return null;
+      const v = new Uint8Array((await this.chars.battery.readValue()).buffer);
+      return v.length >= 2 ? (v[0] | (v[1] << 8)) : null;
+    }
+
+    async sendIndices(indices, model, onProgress, chunkSize = 200) {
+      const raw = pack(indices, model);
+      const payload = await compressBlocks(raw);
+      this.log(`이미지 ${raw.length}B → 압축 ${payload.length}B`);
+
+      let resolveDone;
+      const done = new Promise((r) => { resolveDone = r; });
+      const onNotify = (ev) => {
+        const d = new Uint8Array(ev.target.value.buffer);
+        if (d[0] === 0xFF) resolveDone({ ok: true });
+        else if (d.length >= 2 && d[1] !== 0) resolveDone({ ok: false, code: d[1] });
+      };
+      const st = this.chars.status;
+      st.addEventListener('characteristicvaluechanged', onNotify);
+      await st.startNotifications();
+      await sleep(300);
+
+      const data = this.chars.data;
+      for (let off = 0; off < payload.length; off += chunkSize) {
+        const chunk = payload.subarray(off, off + chunkSize);
+        const cmd = new Uint8Array(6 + chunk.length);
+        cmd.set([0x00, 0xA5, ...u32le(off)]);
+        cmd.set(chunk, 6);
+        let err;
+        for (let a = 0; a < 3; a++) {
+          try { await data.writeValueWithResponse(cmd); err = null; break; }
+          catch (e) { err = e; await sleep(500); }
+        }
+        if (err) throw new Error(`데이터 전송 실패 (오프셋 ${off}): ${err.message}`);
+        onProgress && onProgress(Math.min(1, (off + chunk.length) / payload.length));
+        await sleep(30);
+      }
+
+      this.log('화면 갱신 명령 전송');
+      await data.writeValueWithResponse(new Uint8Array([0x02, 0xA5, ...u32le(payload.length)]));
+      const timeout = raw.length > 20000 ? 60000 : 30000;
+      const result = await Promise.race([done, sleep(timeout).then(() => ({ ok: null }))]);
+      try { st.removeEventListener('characteristicvaluechanged', onNotify); await st.stopNotifications(); } catch (e) {}
+      return result;
+    }
+
+    disconnect() { if (this.connected) this.device.gatt.disconnect(); }
+  }
+
+  const api = { SERVICE, CHAR, MODELS, PALETTE, quantize, pack, compressBlocks, aesEcbBlock, Label };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.Wolink = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>
+(() => {
+  const W = window.Wolink;
+  const $ = (id) => document.getElementById(id);
+  const DEFAULT = {
+    model: '350', font: "'Nanum Myeongjo'|800", rotate: false, bg: 1,
+    lines: [
+      { text: '위 원', size: 24, color: 0, justify: 40 },
+      { text: '정 일 용', size: 42, color: 0, justify: 86 },
+    ],
+  };
+  let state;
+  try { state = JSON.parse(localStorage.getItem('ble-nameplate')) || structuredClone(DEFAULT); }
+  catch (e) { state = structuredClone(DEFAULT); }
+  const save = () => { try { localStorage.setItem('ble-nameplate', JSON.stringify(state)); } catch (e) { /* storage unavailable */ } };
+
+  const logEl = $('log');
+  const log = (m) => { logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; };
+  const label = new W.Label(log);
+  let indices = null;
+
+  if (!navigator.bluetooth) { $('unsupported').hidden = false; $('connect').disabled = true; }
+
+  // --- controls ---
+  for (const [k, m] of Object.entries(W.MODELS)) $('model').add(new Option(m.name, k));
+  $('model').value = state.model;
+  $('model').onchange = () => { state.model = $('model').value; render(); };
+  $('font').value = state.font;
+  $('font').onchange = () => { state.font = $('font').value; render(); };
+  $('rotate').checked = state.rotate;
+  $('rotate').onchange = () => { state.rotate = $('rotate').checked; save(); };
+
+  function swatches(container, current, onPick) {
+    container.querySelectorAll('.sw').forEach((b) => b.remove());
+    W.PALETTE.forEach((p, i) => {
+      const b = document.createElement('button');
+      b.className = 'sw' + (i === current ? ' on' : '');
+      b.style.background = `rgb(${p.rgb})`;
+      b.title = p.label;
+      b.onclick = () => onPick(i);
+      container.appendChild(b);
+    });
+  }
+  const drawBg = () => swatches($('bgSw'), state.bg, (i) => { state.bg = i; drawBg(); render(); });
+  drawBg();
+
+  function slider(name, min, max, value, onInput) {
+    const wrap = document.createElement('div');
+    wrap.className = 'slider';
+    wrap.innerHTML = `<span>${name}</span><input type="range" min="${min}" max="${max}" value="${value}"><output>${value}</output>`;
+    const r = wrap.querySelector('input'), o = wrap.querySelector('output');
+    r.oninput = () => { o.textContent = r.value; onInput(+r.value); };
+    return wrap;
+  }
+
+  function buildLines() {
+    const box = $('lines');
+    box.innerHTML = '';
+    state.lines.forEach((ln, idx) => {
+      const d = document.createElement('div');
+      d.className = 'line';
+      const t = document.createElement('input');
+      t.type = 'text'; t.value = ln.text; t.placeholder = `${idx + 1}번째 줄`;
+      t.oninput = () => { ln.text = t.value; render(); };
+      d.appendChild(t);
+      d.appendChild(slider('글자 크기', 5, 90, ln.size, (v) => { ln.size = v; render(); }));
+      d.appendChild(slider('균등 배분', 0, 100, ln.justify, (v) => { ln.justify = v; render(); }));
+      const sw = document.createElement('div');
+      sw.className = 'swatches';
+      sw.innerHTML = '<span style="width:64px">글자색</span>';
+      const paint = () => swatches(sw, ln.color, (i) => { ln.color = i; paint(); render(); });
+      paint();
+      const del = document.createElement('button');
+      del.className = 'del'; del.textContent = '줄 삭제';
+      del.onclick = () => { state.lines.splice(idx, 1); buildLines(); render(); };
+      sw.appendChild(del);
+      d.appendChild(sw);
+      box.appendChild(d);
+    });
+  }
+  $('addLine').onclick = () => { state.lines.push({ text: '', size: 20, color: 0, justify: 0 }); buildLines(); render(); };
+  $('reset').onclick = () => {
+    state = structuredClone(DEFAULT);
+    $('model').value = state.model; $('font').value = state.font; $('rotate').checked = false;
+    drawBg(); buildLines(); render();
+  };
+
+  // --- rendering ---
+  const work = document.createElement('canvas');
+
+  function drawLine(ctx, ln, cx, baselineY, fontPx, family, weight, W_) {
+    ctx.font = `${weight} ${fontPx}px ${family}, serif`;
+    ctx.fillStyle = `rgb(${W.PALETTE[ln.color].rgb})`;
+    if (ln.justify > 0) {
+      const chars = Array.from(ln.text.replace(/\s+/g, ''));
+      if (!chars.length) return;
+      const widths = chars.map((c) => ctx.measureText(c).width);
+      const sum = widths.reduce((a, b) => a + b, 0);
+      if (chars.length === 1) { ctx.textAlign = 'center'; ctx.fillText(chars[0], cx, baselineY); return; }
+      const span = Math.max(sum, W_ * ln.justify / 100);
+      const gap = (span - sum) / (chars.length - 1);
+      let x = cx - span / 2;
+      ctx.textAlign = 'left';
+      chars.forEach((c, i) => { ctx.fillText(c, x, baselineY); x += widths[i] + gap; });
+    } else {
+      ctx.textAlign = 'center';
+      ctx.fillText(ln.text, cx, baselineY);
+    }
+  }
+
+  function lineWidth(ctx, ln, fontPx, family, weight, W_) {
+    ctx.font = `${weight} ${fontPx}px ${family}, serif`;
+    if (ln.justify > 0) {
+      const chars = Array.from(ln.text.replace(/\s+/g, ''));
+      const sum = chars.reduce((a, c) => a + ctx.measureText(c).width, 0);
+      return Math.max(sum, chars.length > 1 ? W_ * ln.justify / 100 : sum);
+    }
+    return ctx.measureText(ln.text).width;
+  }
+
+  async function render() {
+    save();
+    const m = W.MODELS[state.model];
+    const [family, weight] = state.font.split('|');
+    const lines = state.lines.filter((l) => l.text.trim());
+    await Promise.all(lines.map((l) => document.fonts.load(`${weight} 40px ${family}`, l.text)));
+
+    work.width = m.width; work.height = m.height;
+    const ctx = work.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = `rgb(${W.PALETTE[state.bg].rgb})`;
+    ctx.fillRect(0, 0, m.width, m.height);
+    ctx.textBaseline = 'alphabetic';
+
+    // font size in px from % of height; shrink any line that would overflow the width
+    const margin = Math.round(m.width * 0.04);
+    const sizes = lines.map((l) => {
+      let px = Math.round(m.height * l.size / 100);
+      const w = lineWidth(ctx, l, px, family, weight, m.width - margin * 2);
+      if (w > m.width - margin * 2) px = Math.floor(px * (m.width - margin * 2) / w);
+      return px;
+    });
+    // stack lines vertically, equal gaps above, between and below
+    const total = sizes.reduce((a, b) => a + b, 0);
+    const gap = Math.max(0, (m.height - total) / (lines.length + 1));
+    let y = gap;
+    lines.forEach((l, i) => {
+      ctx.font = `${weight} ${sizes[i]}px ${family}, serif`;
+      const mt = ctx.measureText(l.text.replace(/\s+/g, '') || '가');
+      const asc = mt.actualBoundingBoxAscent, desc = mt.actualBoundingBoxDescent;
+      const baseline = y + (sizes[i] - (asc + desc)) / 2 + asc;
+      drawLine(ctx, l, m.width / 2, baseline, sizes[i], family, weight, m.width - margin * 2);
+      y += sizes[i] + gap;
+    });
+
+    const used = [...new Set([state.bg, ...lines.map((l) => l.color)])];
+    indices = W.quantize(ctx.getImageData(0, 0, m.width, m.height).data, m.width, m.height, used);
+
+    const pv = $('preview');
+    pv.width = m.width; pv.height = m.height;
+    const pctx = pv.getContext('2d');
+    const img = pctx.createImageData(m.width, m.height);
+    for (let i = 0; i < indices.length; i++) {
+      const c = W.PALETTE[indices[i]].rgb;
+      img.data.set([c[0], c[1], c[2], 255], i * 4);
+    }
+    pctx.putImageData(img, 0, 0);
+  }
+
+  // --- BLE ---
+  const setStatus = (t) => { $('status').textContent = t; };
+  function syncButtons() {
+    const on = label.connected;
+    $('connect').hidden = on; $('disconnect').hidden = !on; $('send').disabled = !on;
+    if (!on) setStatus('연결 안 됨');
+  }
+
+  $('connect').onclick = async () => {
+    try {
+      $('connect').disabled = true;
+      setStatus('라벨을 고르세요 (이름이 WL로 시작)…');
+      const name = await label.connect();
+      label.device.addEventListener('gattserverdisconnected', () => { log('연결 끊김'); syncButtons(); });
+      let bat = null;
+      try { bat = await label.battery(); } catch (e) {}
+      setStatus(`연결됨: ${name}` + (bat ? ` · 배터리 ${(bat / 1000).toFixed(2)}V` : ''));
+    } catch (e) {
+      log('연결 실패: ' + e.message);
+      setStatus('연결 실패');
+      label.disconnect();
+    } finally {
+      $('connect').disabled = !navigator.bluetooth;
+      syncButtons();
+      if (label.connected) setStatus($('status').textContent);
+    }
+  };
+  $('disconnect').onclick = () => { label.disconnect(); syncButtons(); };
+
+  $('send').onclick = async () => {
+    await render();
+    const m = W.MODELS[state.model];
+    let data = indices;
+    if (state.rotate) data = indices.slice().reverse();
+    $('send').disabled = true; $('prog').hidden = false; $('prog').value = 0;
+    setStatus('보내는 중…');
+    try {
+      const r = await label.sendIndices(data, m, (p) => { $('prog').value = p; });
+      if (r.ok === true) { setStatus('완료: 화면이 바뀌었습니다'); log('갱신 성공'); }
+      else if (r.ok === false) { setStatus(`라벨 오류 코드 ${r.code}`); log('라벨 오류 코드 ' + r.code); }
+      else { setStatus('전송은 끝났지만 완료 신호가 없었습니다. 라벨 화면을 확인하세요.'); }
+    } catch (e) {
+      setStatus('전송 실패'); log('전송 실패: ' + e.message);
+    } finally {
+      $('prog').hidden = true; syncButtons();
+    }
+  };
+
+  buildLines();
+  render();
+  document.fonts.ready.then(render);
+})();
+</script>
+</body>
+</html>
